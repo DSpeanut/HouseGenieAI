@@ -158,11 +158,16 @@ def ask_question():
 
             try:
                 with open('prompt.json', 'r') as file:
-                    prompt = json.load(file)['retrieve_survey_prompt'].format(context=context, question=question)
+                    prompts = json.load(file)
+                    messages = prompts['retrieve_survey_prompt']
+                    # Format the user message content
+                    for message in messages:
+                        if message['role'] == 'user':
+                            message['content'] = message['content'].format(context=context, question=question)
                 logger.debug("Prompt loaded and formatted")
                 
                 logger.debug("Making Groq request")
-                response = make_groq_request(groq_client, context, prompt)
+                response = make_groq_request(groq_client, messages)
                 logger.debug("Groq request successful")
                 
                 return jsonify({'response': response})

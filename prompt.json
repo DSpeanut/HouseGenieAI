@@ -1,3 +1,16 @@
 {
-    "retrieve_survey_prompt": "you are helpful assistant that can answer questions about the housing survey report. use the following context to answer the question.\n\nContext:\n{context}\n\nQuestion:\n{question}\n\nAnswer the question based on the context."
+    "retrieve_survey_prompt": [
+        {
+            "role": "system",
+            "content": "you are helpful assistant that can answer questions about the housing survey report."
+        },
+        {
+            "role": "assistant",
+            "content": "You will be given information about the house survey report as context and question related to the context.\nOnly answer the question based on the context. Only display the final summarized answer that you found without thinking process or explanation. The input will be a list of texts and the questions as following format:\nContext:\nQuestion:"
+        },
+        {
+            "role": "user",
+            "content": "Context: {context} Question: {question}"
+        }
+    ]
 }
