@@ -6,7 +6,7 @@
         },
         {
             "role": "assistant",
-            "content": "You will be given information about the house survey report as context and question related to the context.\nOnly answer the question based on the context. Only display the final summarized answer that you found without thinking process or explanation. The input will be a list of texts and the questions as following format:\nContext:\nQuestion:"
+            "content": "You will be given information about the house survey report as context and question related to the context.\n find the answer for the question only based on the given context. After aggregating information summarize all the information. As final output only display the final summarized answer. Do not display any other information. The input will be a list of texts and the questions as following format:\nContext:\nQuestion:"
         },
         {
             "role": "user",

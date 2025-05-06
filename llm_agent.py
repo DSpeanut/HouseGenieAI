@@ -6,6 +6,21 @@ import json
 
 logger = logging.getLogger(__name__)
 
+
+def make_llm_request(client, messages):
+    """Make a request to Groq API"""
+    try:
+        print("openai agent ready")
+        response = client.responses.create(
+            model="o4-mini",
+            input = messages
+        )
+        return response.output_text
+    except Exception as e:
+        logger.error(f"Error in Groq request: {str(e)}")
+        raise
+
+
 def make_groq_request(client, messages):
     """Make a request to Groq API"""
     try:

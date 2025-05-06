@@ -167,7 +167,7 @@ def ask_question():
                 logger.debug("Prompt loaded and formatted")
                 
                 logger.debug("Making Groq request")
-                response = make_groq_request(groq_client, messages)
+                response = make_llm_request(openai_client, messages)
                 logger.debug("Groq request successful")
                 
                 return jsonify({'response': response})
@@ -185,6 +185,23 @@ def ask_question():
     except Exception as e:
         logger.error(f"Unexpected error in ask_question: {str(e)}", exc_info=True)
         return jsonify({'error': f'Internal server error: {str(e)}'}), 500
+
+@app.route('/save-house-info', methods=['POST'])
+def save_house_info():
+    try:
+        house_info = request.json
+        logger.debug(f"Received house info: {house_info}")
+        
+        # Store house info in app config for later use
+        app.config['HOUSE_INFO'] = house_info
+        
+        return jsonify({
+            'message': 'House information saved successfully',
+            'house_info': house_info
+        })
+    except Exception as e:
+        logger.error(f"Error saving house info: {str(e)}")
+        return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
     host = os.getenv('FLASK_HOST', '0.0.0.0')
