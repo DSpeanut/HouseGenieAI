@@ -36,7 +36,6 @@ ENV/
 # Project specific
 uploads/
 *.pdf
-prompt.json
 
 # Logs
 *.log

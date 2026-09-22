@@ -61,7 +61,93 @@ type ViewingAppointment = {
   address: string;
   listingUrl?: string;
   date?: string;
+  time?: string;
 };
+
+// Viewing time slots every 30 minutes from 08:00 to 20:00
+const viewingTimeSlots = Array.from({ length: 25 }, (_, i) => {
+  const totalMinutes = 8 * 60 + i * 30;
+  const hours = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const minutes = String(totalMinutes % 60).padStart(2, '0');
+  return `${hours}:${minutes}`;
+});
+
+type AveragePriceResult = {
+  postcode: string;
+  count: number;
+  total_listings: number;
+  average_price: number | null;
+  min_price: number | null;
+  max_price: number | null;
+};
+
+type PriceSummary = {
+  count: number;
+  average_price: number | null;
+  min_price: number | null;
+  max_price: number | null;
+};
+
+type MarketSummaryResult = {
+  postcode: string;
+  search_radius: number;
+  total_on_market: number;
+  all_listings: PriceSummary;
+  matching_listings: PriceSummary;
+};
+
+// Pull a UK postcode (e.g. "BR1 5NL") out of a free-text address
+const extractPostcode = (address: string) => {
+  const match = address.toUpperCase().match(/\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b/);
+  return match ? `${match[1]} ${match[2]}` : '';
+};
+
+const formatGBP = (value: number) =>
+  value.toLocaleString('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 });
+
+// Parse a free-text budget like "450,000", "£450k" or "1.2m" into pounds
+const parseBudget = (budget: string): number | null => {
+  const match = budget.toLowerCase().replace(/[£,\s]/g, '').match(/^(\d+(?:\.\d+)?)([km]?)$/);
+  if (!match) return null;
+  const multiplier = match[2] === 'm' ? 1_000_000 : match[2] === 'k' ? 1_000 : 1;
+  return Math.round(parseFloat(match[1]) * multiplier);
+};
+
+// Rule-based offer advice from local supply, asking prices and the buyer's budget
+const buildOfferStrategy = (totalOnMarket: number, prices: PriceSummary, budget: number | null): string[] => {
+  const tips: string[] = [];
+
+  if (totalOnMarket >= 30) {
+    tips.push(`With ${totalOnMarket} homes for sale nearby, buyers have plenty of choice, which puts you in a good position to negotiate — opening 5–10% below the asking price is reasonable.`);
+  } else if (totalOnMarket >= 10) {
+    tips.push(`With ${totalOnMarket} homes for sale nearby, supply is moderate, so an opening offer around 3–5% below the asking price is a sensible starting point.`);
+  } else {
+    tips.push(`Only ${totalOnMarket} homes are for sale nearby, so sellers have the upper hand — expect to offer close to the asking price and be ready to move quickly.`);
+  }
+
+  if (prices.average_price !== null) {
+    tips.push(`If the asking price is above the local average of ${formatGBP(prices.average_price)}, point to cheaper comparable listings to justify a lower offer; if it's below, it may already be keenly priced and a small discount is more realistic.`);
+  }
+
+  if (budget !== null && prices.average_price !== null) {
+    if (budget < prices.average_price) {
+      tips.push(`Your budget of ${formatGBP(budget)} is below the local average, so there's little room to go higher — stick to your limit, even if that means walking away.`);
+    } else {
+      tips.push(`Your budget of ${formatGBP(budget)} gives you headroom, but set a walk-away price before you offer and never reveal your maximum to the agent.`);
+    }
+  }
+
+  tips.push('Leave room below your ceiling for one or two counter-offers, and back your offer with a mortgage in principle to show the seller you can proceed.');
+
+  return tips;
+};
+
+type OfferLetterMode = 'warm' | 'professional';
+
+const offerLetterModes: { id: OfferLetterMode; title: string; description: string }[] = [
+  { id: 'warm', title: 'Warm & personal', description: 'A friendly letter with a personal touch about why you love the home' },
+  { id: 'professional', title: 'Keep it professional', description: 'A concise, businesslike letter focused on your offer' }
+];
 
 type PropertyGoal = {
   budget: string;
@@ -92,8 +178,124 @@ export default function PurchaseJourney() {
   const [appointmentAddress, setAppointmentAddress] = useState('');
   const [appointmentListingUrl, setAppointmentListingUrl] = useState('');
   const [appointmentDate, setAppointmentDate] = useState<Date | null>(null);
+  const [appointmentTime, setAppointmentTime] = useState('');
   const [appointmentError, setAppointmentError] = useState<string | null>(null);
-  
+
+  const [offerPropertyId, setOfferPropertyId] = useState<string | null>(null);
+  const offerProperty = viewingAppointments.find((appt) => appt.id === offerPropertyId) ?? null;
+
+  const [sniperPostcode, setSniperPostcode] = useState('');
+  const [sniperResult, setSniperResult] = useState<MarketSummaryResult | null>(null);
+  const [sniperLoading, setSniperLoading] = useState(false);
+  const [sniperError, setSniperError] = useState<string | null>(null);
+
+  const [offerPrice, setOfferPrice] = useState('');
+  const [letterMode, setLetterMode] = useState<OfferLetterMode>('warm');
+  const [buyerName, setBuyerName] = useState('');
+  const [personalNote, setPersonalNote] = useState('');
+  const [offerLetter, setOfferLetter] = useState('');
+  const [letterLoading, setLetterLoading] = useState(false);
+  const [letterError, setLetterError] = useState<string | null>(null);
+  const [letterCopied, setLetterCopied] = useState(false);
+
+  const handleSelectOfferProperty = (id: string) => {
+    const appt = viewingAppointments.find((a) => a.id === id);
+    setOfferPropertyId(appt ? appt.id : null);
+    setSniperPostcode(appt ? extractPostcode(appt.address) : '');
+    setSniperResult(null);
+    setSniperError(null);
+    setOfferLetter('');
+    setLetterError(null);
+  };
+
+  const handleGenerateOfferLetter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offerProperty) return;
+
+    const price = parseBudget(offerPrice);
+    if (!price) {
+      setLetterError('Please enter your target offer price, e.g. 415,000');
+      return;
+    }
+
+    setLetterLoading(true);
+    setLetterError(null);
+    setLetterCopied(false);
+
+    try {
+      const response = await fetch('/api/offer-letter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          address: offerProperty.address,
+          offer_price: price,
+          mode: letterMode,
+          buyer_name: buyerName,
+          personal_note: personalNote,
+          viewing_date: offerProperty.date
+            ? new Date(offerProperty.date).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+            : ''
+        })
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to generate offer letter');
+      }
+
+      setOfferLetter(data.letter);
+    } catch (error) {
+      setLetterError(error instanceof Error ? error.message : 'Failed to generate offer letter');
+    } finally {
+      setLetterLoading(false);
+    }
+  };
+
+  const handleCopyOfferLetter = async () => {
+    try {
+      await navigator.clipboard.writeText(offerLetter);
+      setLetterCopied(true);
+      setTimeout(() => setLetterCopied(false), 2000);
+    } catch {
+      setLetterError('Could not copy — please select the text and copy it manually');
+    }
+  };
+
+  const handleOfferSniper = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const postcode = sniperPostcode.trim();
+    if (!postcode) {
+      setSniperError('Please enter the property postcode');
+      return;
+    }
+
+    setSniperLoading(true);
+    setSniperError(null);
+    setSniperResult(null);
+
+    try {
+      const params = new URLSearchParams({ postcode });
+      const response = await fetch(`/api/market-summary?${params.toString()}`);
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to fetch market data');
+      }
+
+      setSniperResult(data);
+    } catch (error) {
+      setSniperError(error instanceof Error ? error.message : 'Failed to fetch market data');
+    } finally {
+      setSniperLoading(false);
+    }
+  };
+
+  const [pricePostcode, setPricePostcode] = useState('');
+  const [priceResult, setPriceResult] = useState<AveragePriceResult | null>(null);
+  const [priceLoading, setPriceLoading] = useState(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
+
   const handleStepClick = (stepId: string) => {
     setActiveStep(stepId);
   };
@@ -120,7 +322,40 @@ export default function PurchaseJourney() {
     setGoalSaved(true);
   };
 
-  const isValidHttpUrl = (value: string) => {
+  const handleFetchAveragePrice = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const postcode = pricePostcode.trim();
+    if (!postcode) {
+      setPriceError('Please enter a postcode');
+      return;
+    }
+
+    setPriceLoading(true);
+    setPriceError(null);
+    setPriceResult(null);
+
+    try {
+      const params = new URLSearchParams({ postcode });
+      if (propertyGoal.bedrooms) params.set('bedrooms', propertyGoal.bedrooms);
+      if (propertyGoal.houseType) params.set('type', propertyGoal.houseType);
+
+      const response = await fetch(`/api/average-price?${params.toString()}`);
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to fetch average price');
+      }
+
+      setPriceResult(data);
+    } catch (error) {
+      setPriceError(error instanceof Error ? error.message : 'Failed to fetch average price');
+    } finally {
+      setPriceLoading(false);
+    }
+  };
+
+  const isValidHttpUrl =(value: string) => {
     try {
       const url = new URL(value);
       return url.protocol === 'http:' || url.protocol === 'https:';
@@ -155,13 +390,15 @@ export default function PurchaseJourney() {
       id: createViewingAppointmentId(),
       address,
       ...(listingUrlRaw ? { listingUrl: listingUrlRaw } : {}),
-      ...(appointmentDate ? { date: appointmentDate.toISOString() } : {})
+      ...(appointmentDate ? { date: appointmentDate.toISOString() } : {}),
+      ...(appointmentDate && appointmentTime ? { time: appointmentTime } : {})
     };
 
     setViewingAppointments((prev) => [newAppointment, ...prev]);
     setAppointmentAddress('');
     setAppointmentListingUrl('');
     setAppointmentDate(null);
+    setAppointmentTime('');
     setAppointmentError(null);
   };
 
@@ -664,7 +901,96 @@ export default function PurchaseJourney() {
                             <li>Learn about the house survey process and costs</li>
                           </ul>
                         </div>
-                        
+
+                        <div className="bg-purple-50 p-4 rounded-lg border border-purple-200">
+                          <h3 className="text-lg font-semibold text-purple-800 mb-2">Average Asking Price</h3>
+                          <p className="text-gray-700 mb-4">
+                            {propertyGoal.bedrooms || propertyGoal.houseType ? (
+                              <>
+                                Average Rightmove asking price near a postcode for{' '}
+                                <span className="font-medium">
+                                  {[
+                                    propertyGoal.bedrooms && `${propertyGoal.bedrooms} bed`,
+                                    propertyGoal.houseType
+                                  ].filter(Boolean).join(' ')}
+                                </span>{' '}
+                                properties, based on your goals.
+                              </>
+                            ) : (
+                              <>
+                                Average Rightmove asking price near a postcode. Set your goals first to match your bedrooms and house type.
+                              </>
+                            )}
+                          </p>
+                          <form onSubmit={handleFetchAveragePrice} className="flex flex-wrap gap-3">
+                            <input
+                              type="text"
+                              value={pricePostcode}
+                              onChange={(e) => setPricePostcode(e.target.value.toUpperCase())}
+                              placeholder="e.g. BR1 5NL"
+                              aria-label="Postcode"
+                              className="flex-1 min-w-0 rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                            />
+                            <button
+                              type="submit"
+                              disabled={priceLoading}
+                              className="bg-purple-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-purple-700 transition-colors disabled:opacity-60"
+                            >
+                              {priceLoading ? 'Searching…' : 'Get average price'}
+                            </button>
+                          </form>
+
+                          {priceError && (
+                            <p className="text-sm text-red-600 mt-3">{priceError}</p>
+                          )}
+
+                          {priceResult && (
+                            <div className="mt-4 bg-white rounded-lg border border-purple-200 p-4">
+                              {priceResult.average_price !== null ? (
+                                <>
+                                  <p className="text-sm text-gray-500">Average asking price near {priceResult.postcode}</p>
+                                  <p className="text-3xl font-bold text-purple-700">{formatGBP(priceResult.average_price)}</p>
+                                  <p className="text-sm text-gray-600 mt-2">
+                                    Range {formatGBP(priceResult.min_price as number)} – {formatGBP(priceResult.max_price as number)}
+                                  </p>
+                                  <p className="text-xs text-gray-500 mt-1">
+                                    Based on {priceResult.count} matching of {priceResult.total_listings} listings within 0.5 miles, added in the last 14 days.
+                                  </p>
+                                </>
+                              ) : (
+                                <p className="text-gray-700">
+                                  No matching listings near {priceResult.postcode} ({priceResult.total_listings} listings found in total). Try a nearby postcode.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="bg-purple-50 p-4 rounded-lg border border-purple-200">
+                          <h3 className="text-lg font-semibold text-purple-800 mb-2">Browse Listings</h3>
+                          <p className="text-gray-700 mb-4">
+                            Search for properties and explore areas on the UK&apos;s major property portals.
+                          </p>
+                          <div className="flex flex-wrap gap-3">
+                            <a
+                              href="https://www.zoopla.co.uk/"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="bg-purple-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-purple-700 transition-colors"
+                            >
+                              Go to Zoopla ↗
+                            </a>
+                            <a
+                              href="https://www.rightmove.co.uk/"
+                              target="_blank"
+                              rel="noreferrer"
+                              className="bg-purple-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-purple-700 transition-colors"
+                            >
+                              Go to Rightmove ↗
+                            </a>
+                          </div>
+                        </div>
+
                         <div className="bg-purple-50 p-4 rounded-lg border border-purple-200">
                           <h3 className="text-lg font-semibold text-purple-800 mb-2">Next Steps</h3>
                           <p className="text-gray-700 mb-4">
@@ -697,7 +1023,7 @@ export default function PurchaseJourney() {
                         <div className="bg-purple-50 p-4 rounded-lg border border-purple-200">
                           <h3 className="text-lg font-semibold text-purple-800 mb-2">Create a viewing appointment</h3>
                           <p className="text-gray-700">
-                            Add the property details and select a date for your viewing.
+                            Add the property details and select a date and time for your viewing.
                           </p>
                         </div>
 
@@ -750,8 +1076,27 @@ export default function PurchaseJourney() {
                             <Calendar
                               selectedDate={appointmentDate}
                               onDateSelect={setAppointmentDate}
+                              markedDates={viewingAppointments
+                                .filter((appt) => appt.date)
+                                .map((appt) => new Date(appt.date as string))}
                               className="w-full"
                             />
+
+                            <label htmlFor="viewingTime" className="block text-sm font-medium text-gray-700 mt-4 mb-1">
+                              Select viewing time
+                            </label>
+                            <select
+                              id="viewingTime"
+                              value={appointmentTime}
+                              onChange={(e) => setAppointmentTime(e.target.value)}
+                              disabled={!appointmentDate}
+                              className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:text-gray-400"
+                            >
+                              <option value="">{appointmentDate ? 'Choose a time' : 'Select a date first'}</option>
+                              {viewingTimeSlots.map((slot) => (
+                                <option key={slot} value={slot}>{slot}</option>
+                              ))}
+                            </select>
                           </div>
                         </div>
 
@@ -781,6 +1126,7 @@ export default function PurchaseJourney() {
                                     {appt.date && (
                                       <p className="text-sm text-purple-600 mt-1">
                                         📅 {new Date(appt.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                                        {appt.time && ` · 🕒 ${appt.time}`}
                                       </p>
                                     )}
                                   </div>
@@ -827,8 +1173,261 @@ export default function PurchaseJourney() {
                         </p>
                       </div>
 
-                      <div className="bg-gray-50 p-6 rounded-lg border border-dashed border-gray-300 text-center mb-6">
-                        <p className="text-gray-500">Content for Making an Offer stage will appear here</p>
+                      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-6">
+                        <h3 className="text-lg font-semibold text-gray-900 mb-1">Select the property you want to offer on</h3>
+                        <p className="text-sm text-gray-600 mb-4">Choose from the properties you&apos;ve booked viewings for.</p>
+
+                        {viewingAppointments.length === 0 ? (
+                          <div className="bg-gray-50 p-6 rounded-lg border border-dashed border-gray-300 text-center">
+                            <p className="text-gray-500 mb-3">You haven&apos;t added any viewing appointments yet.</p>
+                            <button
+                              onClick={() => setActiveStep('viewings')}
+                              className="text-sm text-purple-700 font-medium hover:underline"
+                            >
+                              Add a viewing appointment →
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <label htmlFor="offerProperty" className="block text-sm font-medium text-gray-700 mb-1">
+                              Property
+                            </label>
+                            <select
+                              id="offerProperty"
+                              value={offerPropertyId ?? ''}
+                              onChange={(e) => handleSelectOfferProperty(e.target.value)}
+                              className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                            >
+                              <option value="">Choose a property ({viewingAppointments.length} viewed)</option>
+                              {viewingAppointments.map((appt) => (
+                                <option key={appt.id} value={appt.id}>
+                                  {appt.address}
+                                  {appt.date && ` — ${new Date(appt.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`}
+                                  {appt.date && appt.time && ` ${appt.time}`}
+                                </option>
+                              ))}
+                            </select>
+                          </>
+                        )}
+
+                        {offerProperty && (
+                          <div className="mt-4 bg-purple-50 border border-purple-200 rounded-lg p-3">
+                            <p className="text-sm text-purple-800">
+                              <span className="font-medium">Making an offer on:</span> {offerProperty.address}
+                            </p>
+                            {offerProperty.date && (
+                              <p className="text-sm text-gray-600 mt-1">
+                                Viewed {new Date(offerProperty.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                                {offerProperty.time && ` at ${offerProperty.time}`}
+                              </p>
+                            )}
+                            {offerProperty.listingUrl && (
+                              <a
+                                href={offerProperty.listingUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-sm text-purple-700 hover:underline break-words"
+                              >
+                                View listing ↗
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-6">
+                        <h3 className="text-lg font-semibold text-gray-900 mb-1">🎯 Offer Sniper</h3>
+                        <p className="text-sm text-gray-600 mb-4">
+                          See how many homes are on the market around your chosen property and what they&apos;re asking, so you can pitch your offer.
+                        </p>
+
+                        {!offerProperty ? (
+                          <p className="text-sm text-gray-500">Select a property above to check its local market.</p>
+                        ) : (
+                          <>
+                            <form onSubmit={handleOfferSniper} className="flex flex-wrap gap-3">
+                              <input
+                                type="text"
+                                value={sniperPostcode}
+                                onChange={(e) => setSniperPostcode(e.target.value.toUpperCase())}
+                                placeholder="Property postcode, e.g. BR1 5NL"
+                                aria-label="Property postcode"
+                                className="flex-1 min-w-0 rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                              />
+                              <button
+                                type="submit"
+                                disabled={sniperLoading}
+                                className="bg-purple-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-purple-700 transition-colors disabled:opacity-60"
+                              >
+                                {sniperLoading ? 'Checking…' : 'Check market'}
+                              </button>
+                            </form>
+                            {!extractPostcode(offerProperty.address) && !sniperPostcode && (
+                              <p className="text-xs text-gray-500 mt-2">No postcode found in the address — please type it in.</p>
+                            )}
+
+                            {sniperError && (
+                              <p className="text-sm text-red-600 mt-3">{sniperError}</p>
+                            )}
+
+                            {sniperResult && (
+                              <div className="mt-4">
+                                <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">
+                                  <p className="text-sm text-gray-500">Homes for sale nearby</p>
+                                  <p className="text-3xl font-bold text-purple-700">{sniperResult.total_on_market}</p>
+                                  {sniperResult.all_listings.average_price !== null && (
+                                    <p className="text-sm text-gray-600 mt-1">
+                                      Average asking {formatGBP(sniperResult.all_listings.average_price)}
+                                      {' · '}
+                                      Range {formatGBP(sniperResult.all_listings.min_price as number)} – {formatGBP(sniperResult.all_listings.max_price as number)}
+                                    </p>
+                                  )}
+                                  <p className="text-xs text-gray-500 mt-2">
+                                    Rightmove listings within {sniperResult.search_radius} miles of {sniperResult.postcode}.
+                                  </p>
+                                </div>
+
+                                <div className="mt-4">
+                                  <h4 className="text-sm font-semibold text-gray-900 mb-1">Offer strategy</h4>
+                                  <p className="text-sm text-gray-700 leading-relaxed">
+                                    {buildOfferStrategy(
+                                      sniperResult.total_on_market,
+                                      sniperResult.all_listings,
+                                      parseBudget(propertyGoal.budget)
+                                    ).join(' ')}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+
+                      <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4 mb-6">
+                        <h3 className="text-lg font-semibold text-gray-900 mb-1">✉️ Create an offer letter</h3>
+                        <p className="text-sm text-gray-600 mb-4">
+                          Enter your target offer and choose a style, and we&apos;ll draft a letter to send to the estate agent.
+                        </p>
+
+                        {!offerProperty ? (
+                          <p className="text-sm text-gray-500">Select a property above to write an offer letter.</p>
+                        ) : (
+                          <form onSubmit={handleGenerateOfferLetter} className="space-y-4">
+                            <div>
+                              <label htmlFor="offerPrice" className="block text-sm font-medium text-gray-700 mb-1">
+                                Target offer price <span className="text-red-600">*</span>
+                              </label>
+                              <div className="relative">
+                                <span className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-500">£</span>
+                                <input
+                                  id="offerPrice"
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={offerPrice}
+                                  onChange={(e) => setOfferPrice(e.target.value)}
+                                  placeholder="e.g. 415,000"
+                                  className="w-full rounded-md border border-gray-300 pl-7 pr-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                />
+                              </div>
+                            </div>
+
+                            <fieldset>
+                              <legend className="block text-sm font-medium text-gray-700 mb-2">Letter style</legend>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                {offerLetterModes.map((mode) => (
+                                  <label
+                                    key={mode.id}
+                                    className={`flex items-start gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${
+                                      letterMode === mode.id
+                                        ? 'border-purple-500 bg-purple-50 ring-1 ring-purple-500'
+                                        : 'border-gray-200 hover:border-purple-300'
+                                    }`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      name="letterMode"
+                                      value={mode.id}
+                                      checked={letterMode === mode.id}
+                                      onChange={() => setLetterMode(mode.id)}
+                                      className="mt-1 accent-purple-600"
+                                    />
+                                    <span>
+                                      <span className="block font-medium text-gray-900">{mode.title}</span>
+                                      <span className="block text-sm text-gray-600">{mode.description}</span>
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </fieldset>
+
+                            <div>
+                              <label htmlFor="buyerName" className="block text-sm font-medium text-gray-700 mb-1">
+                                Your name(s)
+                              </label>
+                              <input
+                                id="buyerName"
+                                type="text"
+                                value={buyerName}
+                                onChange={(e) => setBuyerName(e.target.value)}
+                                placeholder="e.g. Sam and Alex Taylor"
+                                className="w-full rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                              />
+                            </div>
+
+                            <div>
+                              <label htmlFor="personalNote" className="block text-sm font-medium text-gray-700 mb-1">
+                                Anything you&apos;d like to mention
+                              </label>
+                              <textarea
+                                id="personalNote"
+                                rows={3}
+                                value={personalNote}
+                                onChange={(e) => setPersonalNote(e.target.value)}
+                                placeholder={letterMode === 'warm'
+                                  ? 'e.g. First-time buyers, loved the garden for our dog, mortgage in principle ready'
+                                  : 'e.g. Chain-free, mortgage in principle ready, flexible on completion date'}
+                                className="w-full rounded-md border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                              />
+                              <p className="text-xs text-gray-500 mt-1">The letter only uses what you write here, so add anything that strengthens your offer.</p>
+                            </div>
+
+                            {letterError && (
+                              <p className="text-sm text-red-600">{letterError}</p>
+                            )}
+
+                            <button
+                              type="submit"
+                              disabled={letterLoading}
+                              className="bg-purple-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-purple-700 transition-colors disabled:opacity-60"
+                            >
+                              {letterLoading ? 'Writing…' : offerLetter ? 'Regenerate letter' : 'Generate letter'}
+                            </button>
+
+                            {offerLetter && (
+                              <div>
+                                <div className="flex items-center justify-between mb-1">
+                                  <label htmlFor="offerLetter" className="text-sm font-medium text-gray-700">
+                                    Your letter <span className="font-normal text-gray-500">(edit before sending)</span>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={handleCopyOfferLetter}
+                                    className="text-sm text-purple-700 font-medium hover:underline"
+                                  >
+                                    {letterCopied ? 'Copied ✓' : 'Copy'}
+                                  </button>
+                                </div>
+                                <textarea
+                                  id="offerLetter"
+                                  rows={14}
+                                  value={offerLetter}
+                                  onChange={(e) => setOfferLetter(e.target.value)}
+                                  className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                />
+                              </div>
+                            )}
+                          </form>
+                        )}
                       </div>
 
                       <div className="flex gap-3">

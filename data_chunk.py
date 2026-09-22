@@ -1,5 +1,4 @@
 import fitz
-import mypdf
 import os
 from openai import OpenAI
 import numpy as np

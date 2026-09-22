@@ -1,0 +1,26 @@
+import type { NextApiRequest, NextApiResponse } from 'next';
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  try {
+    const { postcode, bedrooms, type } = req.query;
+    const params = new URLSearchParams();
+    if (typeof postcode === 'string') params.set('postcode', postcode);
+    if (typeof bedrooms === 'string' && bedrooms) params.set('bedrooms', bedrooms);
+    if (typeof type === 'string' && type) params.set('type', type);
+
+    // Fetch listings count and asking prices from the Flask backend
+    const response = await fetch(`http://localhost:8000/market-summary?${params.toString()}`);
+    const data = await response.json();
+
+    return res.status(response.status).json(data);
+  } catch (error) {
+    console.error('Market summary API route error:', error);
+    return res.status(500).json({
+      error: error instanceof Error ? error.message : 'Failed to fetch market summary'
+    });
+  }
+}

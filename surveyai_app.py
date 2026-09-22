@@ -4,7 +4,8 @@ import os
 import logging
 from groq import Groq  
 from dotenv import load_dotenv
-from llm_agent import make_groq_request
+from llm_agent import make_groq_request, make_llm_request
+from rightmove import RightmovePropertySearch
 import PyPDF2
 from data_chunk import extract_text_from_pdf, chunk_text, create_embeddings, retrieve_relevant_chunks
 from openai import OpenAI
@@ -201,6 +202,109 @@ def save_house_info():
         })
     except Exception as e:
         logger.error(f"Error saving house info: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+def parse_property_search_args():
+    """Read postcode, bedrooms and house type from the query string.
+    Returns (search, None) on success or (None, error_response) on invalid input."""
+    postcode = request.args.get('postcode', '').strip()
+    bedrooms_raw = request.args.get('bedrooms', '').strip()
+    house_type = request.args.get('type') or None
+
+    if not postcode:
+        return None, (jsonify({'error': 'Postcode is required'}), 400)
+    if house_type not in (None, 'house', 'flat'):
+        return None, (jsonify({'error': "Type must be 'house' or 'flat'"}), 400)
+
+    # Bedrooms is a number, or e.g. '5+' for 5 or more
+    bedrooms_or_more = bedrooms_raw.endswith('+')
+    bedrooms_digits = bedrooms_raw.rstrip('+')
+    if bedrooms_digits and not bedrooms_digits.isdigit():
+        return None, (jsonify({'error': 'Bedrooms must be a number, e.g. 3 or 5+'}), 400)
+
+    return {
+        'postcode': postcode,
+        'bedrooms': int(bedrooms_digits) if bedrooms_digits else None,
+        'house_type': house_type,
+        'bedrooms_or_more': bedrooms_or_more
+    }, None
+
+@app.route('/average-price', methods=['GET'])
+def average_price():
+    try:
+        search, error = parse_property_search_args()
+        if error:
+            return error
+
+        logger.debug(f"Average price request: {search}")
+        result = RightmovePropertySearch().get_average_price(**search)
+
+        if result is None:
+            return jsonify({'error': f"No listings found for postcode {search['postcode']}"}), 404
+
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error getting average price: {str(e)}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/market-summary', methods=['GET'])
+def market_summary():
+    try:
+        search, error = parse_property_search_args()
+        if error:
+            return error
+
+        logger.debug(f"Market summary request: {search}")
+        result = RightmovePropertySearch().get_market_summary(**search)
+
+        if result is None:
+            return jsonify({'error': f"No listings found for postcode {search['postcode']}"}), 404
+
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"Error getting market summary: {str(e)}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+OFFER_LETTER_TONES = {
+    'warm': "Warm and personal. Open by saying how much the buyer loved the home and why it feels right for them, "
+            "weaving in the things they'd like to mention. Friendly and sincere, but still clear that this is a serious offer.",
+    'professional': "Professional and concise. Businesslike and courteous, focused on the offer and the buyer's readiness to proceed. "
+                    "Only briefly mention anything personal, if at all."
+}
+
+@app.route('/offer-letter', methods=['POST'])
+def offer_letter():
+    try:
+        data = request.json or {}
+        address = (data.get('address') or '').strip()
+        offer_price = data.get('offer_price')
+        mode = data.get('mode')
+
+        if not address:
+            return jsonify({'error': 'Property address is required'}), 400
+        if not isinstance(offer_price, (int, float)) or offer_price <= 0:
+            return jsonify({'error': 'Please enter a valid offer price'}), 400
+        if mode not in OFFER_LETTER_TONES:
+            return jsonify({'error': "Mode must be 'warm' or 'professional'"}), 400
+
+        with open('prompt.json', 'r') as file:
+            messages = json.load(file)['offer_letter_prompt']
+        values = {
+            'address': address,
+            'offer_price': f"£{offer_price:,.0f}",
+            'viewing_date': data.get('viewing_date') or 'not provided',
+            'buyer_name': (data.get('buyer_name') or '').strip() or 'not provided',
+            'personal_note': (data.get('personal_note') or '').strip() or 'nothing specific',
+            'tone_instructions': OFFER_LETTER_TONES[mode]
+        }
+        messages = [{**m, 'content': m['content'].format(**values)} for m in messages]
+
+        logger.debug(f"Generating {mode} offer letter for {address}")
+        letter = make_groq_request(groq_client, messages, temperature=0.7)
+
+        return jsonify({'letter': letter.strip()})
+    except Exception as e:
+        logger.error(f"Error generating offer letter: {str(e)}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':

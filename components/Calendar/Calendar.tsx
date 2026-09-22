@@ -4,12 +4,14 @@ interface CalendarProps {
   selectedDate: Date | null;
   onDateSelect: (date: Date) => void;
   className?: string;
+  markedDates?: Date[];
 }
 
 export const Calendar: React.FC<CalendarProps> = ({
   selectedDate,
   onDateSelect,
-  className = ''
+  className = '',
+  markedDates = []
 }) => {
   const [currentMonth, setCurrentMonth] = useState(new Date());
 
@@ -64,7 +66,11 @@ export const Calendar: React.FC<CalendarProps> = ({
     return selectedDate !== null && isSameDay(date, selectedDate);
   };
 
-  const isPastDate = (date: Date) => {
+  const isMarked = (date: Date) => {
+    return markedDates.some((marked) => isSameDay(date, marked));
+  };
+
+  const isPastDate =(date: Date) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const compareDate = new Date(date);
@@ -164,6 +170,7 @@ export const Calendar: React.FC<CalendarProps> = ({
             const selected = isSelected(date);
             const today = isToday(date);
             const past = isPastDate(date);
+            const marked = isMarked(date);
 
             return (
               <button
@@ -182,13 +189,19 @@ export const Calendar: React.FC<CalendarProps> = ({
                   }
                   ${!past ? 'cursor-pointer' : 'cursor-not-allowed'}
                 `}
-                aria-label={`Select ${formatDateDisplay(date)}`}
+                aria-label={`Select ${formatDateDisplay(date)}${marked ? ' (has appointment)' : ''}`}
                 aria-pressed={selected}
                 aria-disabled={past}
               >
                 {date.getDate()}
 
-                {today && !selected && (
+                {marked ? (
+                  <span
+                    className={`absolute bottom-0.5 left-1/2 transform -translate-x-1/2 w-1.5 h-1.5 rounded-full ${
+                      selected ? 'bg-white' : 'bg-orange-500'
+                    }`}
+                  />
+                ) : today && !selected && (
                   <span className="absolute bottom-0 left-1/2 transform -translate-x-1/2 w-1 h-1 bg-purple-600 rounded-full" />
                 )}
               </button>

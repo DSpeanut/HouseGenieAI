@@ -21,13 +21,13 @@ def make_llm_request(client, messages):
         raise
 
 
-def make_groq_request(client, messages):
+def make_groq_request(client, messages, model="openai/gpt-oss-120b", temperature=0.2):
     """Make a request to Groq API"""
     try:
         chat_completion = client.chat.completions.create(
             messages=messages,
-            model="deepseek-r1-distill-llama-70b",
-            temperature=0.2,
+            model=model,
+            temperature=temperature,
             max_tokens=1024,
             top_p=1,
             stream=False

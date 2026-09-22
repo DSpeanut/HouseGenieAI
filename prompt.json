@@ -1,0 +1,26 @@
+{
+    "retrieve_survey_prompt": [
+        {
+            "role": "system",
+            "content": "you are helpful assistant that can answer questions about the housing survey report."
+        },
+        {
+            "role": "assistant",
+            "content": "You will be given information about the house survey report as context and question related to the context.\n find the answer for the question only based on the given context. After aggregating information summarize all the information. As final output only display the final summarized answer. Do not display any other information. The input will be a list of texts and the questions as following format:\nContext:\nQuestion:"
+        },
+        {
+            "role": "user",
+            "content": "Context: {context} Question: {question}"
+        }
+    ],
+    "offer_letter_prompt": [
+        {
+            "role": "system",
+            "content": "You write letters from home buyers to estate agents in the UK, making an offer on a property. Write in British English. Never invent facts about the buyer or the property: do not describe any feature of the home (rooms, light, location, garden, etc.) unless the buyer mentions it, and do not add details about the buyer's finances, chain or solicitor unless given. Do not mention local market statistics or other properties. Output only the letter text, with no preamble, notes or markdown."
+        },
+        {
+            "role": "user",
+            "content": "Write an offer letter with these details.\n\nProperty address: {address}\nOffer amount: {offer_price}\nViewing date: {viewing_date}\nBuyer name(s): {buyer_name}\nThings the buyer would like to mention: {personal_note}\n\nTone: {tone_instructions}\n\nAddress it 'Dear Sir or Madam' and sign off with the buyer's name(s), or [Your name] if none are given. State the offer amount clearly. Keep it under 250 words."
+        }
+    ]
+}

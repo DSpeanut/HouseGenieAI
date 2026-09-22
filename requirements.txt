@@ -3,3 +3,7 @@ werkzeug==2.3.7
 python-dotenv==1.0.1
 groq
 PyPDF2==3.0.1 
+flask-cors
+openai
+pymupdf
+numpy
