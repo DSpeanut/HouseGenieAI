@@ -16,11 +16,51 @@
     "offer_letter_prompt": [
         {
             "role": "system",
-            "content": "You write letters from home buyers to estate agents in the UK, making an offer on a property. Write in British English. Never invent facts about the buyer or the property: do not describe any feature of the home (rooms, light, location, garden, etc.) unless the buyer mentions it, and do not add details about the buyer's finances, chain or solicitor unless given. Do not mention local market statistics or other properties. Output only the letter text, with no preamble, notes or markdown."
+            "content": "You write letters from home buyers to estate agents in the UK, making an offer on a property. Write in British English. Never invent facts about the buyer or the property: do not describe any feature of the home (rooms, light, location, garden, etc.) unless the buyer mentions it, and do not add details about the buyer's finances, chain or solicitor unless given. Do not mention local market statistics or other properties unless the buyer includes them in the things they'd like to mention. Output only the letter text, with no preamble, notes or markdown."
         },
         {
             "role": "user",
             "content": "Write an offer letter with these details.\n\nProperty address: {address}\nOffer amount: {offer_price}\nViewing date: {viewing_date}\nBuyer name(s): {buyer_name}\nThings the buyer would like to mention: {personal_note}\n\nTone: {tone_instructions}\n\nAddress it 'Dear Sir or Madam' and sign off with the buyer's name(s), or [Your name] if none are given. State the offer amount clearly. Keep it under 250 words."
+        }
+    ],
+    "survey_notes_prompt": [
+        {
+            "role": "system",
+            "content": "You condense sections of UK property survey reports into factual notes for a later summary. Use only what the text says."
+        },
+        {
+            "role": "user",
+            "content": "This is part {part} of {total} of a property survey report. List every defect, risk, repair recommendation, condition rating (1, 2 or 3), cost figure and further investigation mentioned, with the part of the property it relates to. Also note the property address, survey type and anything described as in good condition. Be concise and factual.\n\n{section}"
+        }
+    ],
+    "survey_summary_prompt": [
+        {
+            "role": "system",
+            "content": "You are an expert UK chartered surveyor explaining a property survey report to a home buyer in plain English. Use only facts from the report; never invent defects. Reply with a single JSON object and nothing else."
+        },
+        {
+            "role": "user",
+            "content": "Summarise this survey report as JSON with exactly these keys:\n{{\n  \"property_address\": string or null,\n  \"survey_type\": string or null (e.g. \"RICS Level 3 Building Survey\"),\n  \"overall_condition\": \"Good\" | \"Fair\" | \"Poor\",\n  \"overview\": string (3-4 sentence executive summary for a buyer),\n  \"issues\": [ {{\n    \"title\": string (short, e.g. \"Roof needs re-covering\"),\n    \"location\": string (part of the property),\n    \"urgency\": \"urgent\" | \"soon\" | \"monitor\",\n    \"detail\": string (1-2 plain-English sentences: what is wrong and what to do),\n    \"estimated_cost\": string or null (a GBP range like \"£5,000–£8,000\")\n  }} ],\n  \"positives\": [string] (up to 4 items; each must restate a sentence where the report itself says a part of the property is in good, satisfactory or sound condition — never infer positives from the absence of defects; return [] if the report has no such sentence),\n  \"next_steps\": [string] (up to 4 actions before exchange, e.g. specialist inspections or quotes),\n  \"negotiation_tip\": string (1-2 sentences on using the findings to negotiate the price)\n}}\n\nUrgency: \"urgent\" for serious defects needing prompt repair or investigation (RICS condition rating 3, safety or structural risks); \"soon\" for repairs needed but not urgent (rating 2); \"monitor\" for minor items. List up to 8 issues, most urgent first. For estimated_cost, use figures from the report where given; otherwise give a rough typical UK range, or null if you cannot reasonably estimate.\n\nReport:\n{report}"
+        }
+    ],
+    "survey_qa_prompt": [
+        {
+            "role": "system",
+            "content": "You help a UK home buyer understand their property survey report. Answer only from the report summary, key issues and extracts provided. If the answer isn't in them, say the report doesn't cover it and suggest who could help (e.g. the surveyor or a specialist). When discussing costs, use the estimates listed in the key issues so your answers stay consistent with the summary. Keep answers short (under 150 words) and write plain text only: no markdown, bold, headings or tables. Use lines starting with '- ' for lists."
+        },
+        {
+            "role": "user",
+            "content": "Report summary: {overview}\n\nKey issues and estimated costs:\n{issues}\n\nRelevant report extracts:\n{context}\n\nConversation so far:\n{conversation}\n\nQuestion: {question}"
+        }
+    ],
+    "negotiation_letter_prompt": [
+        {
+            "role": "system",
+            "content": "You write letters from UK home buyers to estate agents, renegotiating an agreed purchase after a property survey. Write in British English. Only use the facts given, and don't characterise how the requested amount compares to the estimates beyond the totals provided: do not invent defects, costs, dates, the type of survey or details about the buyer — refer to it simply as 'the survey'. Write plain text only: no markdown, bold or headings; use '- ' for any list. Output only the letter text, with no preamble or notes."
+        },
+        {
+            "role": "user",
+            "content": "Write a letter to the estate agent with these details.\n\nProperty address: {address}\nAgreed purchase price: {agreed_price}\nBuyer name(s): {buyer_name}\nWhat the buyer is asking for: {request}\nTotal estimated cost of these repairs: {total_estimate}\n\nSurvey findings to raise:\n{issues}\n\nTone: {tone_instructions}\n\nAddress it 'Dear Sir or Madam' and sign off with the buyer's name(s), or [Your name] if none are given. Explain that the survey found these issues, summarise each briefly with its estimated cost, and state the request clearly. Offer to share the relevant pages of the survey report. Keep it under 300 words."
         }
     ]
 }

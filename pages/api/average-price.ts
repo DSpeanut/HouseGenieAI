@@ -6,10 +6,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
-    const { postcode, bedrooms, type } = req.query;
+    const { postcode, bedrooms, bathrooms, type } = req.query;
     const params = new URLSearchParams();
     if (typeof postcode === 'string') params.set('postcode', postcode);
     if (typeof bedrooms === 'string' && bedrooms) params.set('bedrooms', bedrooms);
+    if (typeof bathrooms === 'string' && bathrooms) params.set('bathrooms', bathrooms);
     if (typeof type === 'string' && type) params.set('type', type);
 
     // Fetch the average asking price from the Flask backend

@@ -4,11 +4,10 @@ import os
 import logging
 from groq import Groq  
 from dotenv import load_dotenv
-from llm_agent import make_groq_request, make_llm_request
-from rightmove import RightmovePropertySearch
+from llm_agent import make_groq_request
+from rightmove import RightmovePropertySearch, HOUSE_TYPES
 import PyPDF2
-from data_chunk import extract_text_from_pdf, chunk_text, create_embeddings, retrieve_relevant_chunks
-from openai import OpenAI
+from survey_analysis import summarise_survey, answer_question
 from werkzeug.utils import secure_filename
 import json
 import secrets
@@ -22,12 +21,10 @@ env_path = os.path.join(os.path.dirname(__file__), '.env')
 logger.debug(f"Loading .env from: {env_path}")
 load_dotenv(env_path)
 logger.debug(f"GROQ_API_KEY exists: {bool(os.getenv('GROQ_API_KEY'))}")
-logger.debug(f"OPENAI_API_KEY exists: {bool(os.getenv('OPENAI_API_KEY'))}")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-openai_client = OpenAI(api_key= OPENAI_API_KEY)
-groq_client = Groq(api_key=GROQ_API_KEY)
+# Retry through Groq's per-minute rate limit when analysing long reports
+groq_client = Groq(api_key=GROQ_API_KEY, max_retries=6)
 
 if not GROQ_API_KEY:
     logger.error("GROQ_API_KEY not found in environment variables")
@@ -106,8 +103,9 @@ def upload_pdf():
             pdf_text = extract_text_from_pdf(filepath)
             logger.debug(f"Extracted text length: {len(pdf_text)}")
             
-            # Store the text in app config
+            # Store the text in app config, and drop any summary of a previous report
             app.config['PDF_TEXT'] = pdf_text
+            app.config.pop('SURVEY_SUMMARY', None)
             logger.debug("PDF text stored in app config")
             
             return jsonify({'message': 'File uploaded successfully'}), 200
@@ -119,73 +117,54 @@ def upload_pdf():
         logger.error(f"Error in upload: {str(e)}")
         return jsonify({'error': str(e)}), 500
 
+@app.route('/survey-summary', methods=['POST'])
+def survey_summary():
+    try:
+        pdf_text = app.config.get('PDF_TEXT')
+        if not pdf_text:
+            return jsonify({'error': 'No survey report uploaded. Please upload a PDF first.'}), 400
+
+        # Summaries of long reports take a while, so only build one per upload
+        if 'SURVEY_SUMMARY' not in app.config:
+            logger.debug("Summarising survey report")
+            app.config['SURVEY_SUMMARY'] = summarise_survey(groq_client, pdf_text)
+
+        return jsonify(app.config['SURVEY_SUMMARY'])
+    except json.JSONDecodeError as e:
+        logger.error(f"Survey summary was not valid JSON: {str(e)}")
+        return jsonify({'error': 'Could not read the analysis. Please try again.'}), 502
+    except Exception as e:
+        logger.error(f"Error summarising survey: {str(e)}", exc_info=True)
+        return jsonify({'error': f'Error analysing report: {str(e)}'}), 500
+
 @app.route('/ask', methods=['POST'])
 def ask_question():
     try:
         data = request.json
         logger.debug(f"Received question data: {data}")
-        
+
         if not data:
             logger.error("No JSON data received")
             return jsonify({'error': 'No data received'}), 400
-            
-        question = data.get('question')
+
+        question = (data.get('question') or '').strip()
         if not question:
             logger.warning("No question provided")
             return jsonify({'error': 'No question provided'}), 400
 
-        # Get the PDF text from app.config
         pdf_text = app.config.get('PDF_TEXT')
-        logger.debug(f"Retrieved PDF text from app.config: {bool(pdf_text)}")
         if not pdf_text:
             logger.error("No PDF text found in app.config")
             return jsonify({'error': 'No PDF uploaded or PDF text not available. Please upload a PDF first.'}), 400
 
-        try:
-            logger.debug("Starting text chunking")
-            text_chunks = chunk_text(pdf_text, 1000, 100)
-            logger.debug(f"Created {len(text_chunks)} text chunks")
-            
-            logger.debug("Creating embeddings")
-            chunk_embeddings = create_embeddings(openai_client, text_chunks)
-            logger.debug("Embeddings created successfully")
-            
-            logger.debug("Retrieving relevant chunks")
-            retrieved_chunks = retrieve_relevant_chunks(openai_client, question, text_chunks, chunk_embeddings,5)
-            logger.debug(f"Retrieved {len(retrieved_chunks)} relevant chunks")
-            
-            context = "\n".join([f"Context {i+1}:\n{chunk}" for i, chunk in enumerate(retrieved_chunks)])
-            logger.debug("Context prepared")
+        history = [m for m in (data.get('history') or [])
+                   if m.get('role') in ('user', 'assistant') and isinstance(m.get('content'), str)]
 
-            try:
-                with open('prompt.json', 'r') as file:
-                    prompts = json.load(file)
-                    messages = prompts['retrieve_survey_prompt']
-                    # Format the user message content
-                    for message in messages:
-                        if message['role'] == 'user':
-                            message['content'] = message['content'].format(context=context, question=question)
-                logger.debug("Prompt loaded and formatted")
-                
-                logger.debug("Making Groq request")
-                response = make_llm_request(openai_client, messages)
-                logger.debug("Groq request successful")
-                
-                return jsonify({'response': response})
-            except json.JSONDecodeError as e:
-                logger.error(f"Error reading prompt.json: {str(e)}")
-                return jsonify({'error': 'Error reading prompt template'}), 500
-            except Exception as e:
-                logger.error(f"Error in LLM request: {str(e)}")
-                return jsonify({'error': f'Error processing question: {str(e)}'}), 500
-                
-        except Exception as e:
-            logger.error(f"Error in text processing: {str(e)}", exc_info=True)
-            return jsonify({'error': f'Error processing text: {str(e)}'}), 500
-    
+        response = answer_question(groq_client, pdf_text, question, history, app.config.get('SURVEY_SUMMARY'))
+        return jsonify({'response': response.strip()})
     except Exception as e:
         logger.error(f"Unexpected error in ask_question: {str(e)}", exc_info=True)
-        return jsonify({'error': f'Internal server error: {str(e)}'}), 500
+        return jsonify({'error': f'Error processing question: {str(e)}'}), 500
 
 @app.route('/save-house-info', methods=['POST'])
 def save_house_info():
@@ -205,29 +184,25 @@ def save_house_info():
         return jsonify({'error': str(e)}), 500
 
 def parse_property_search_args():
-    """Read postcode, bedrooms and house type from the query string.
+    """Read postcode, bedrooms, bathrooms and house type from the query string.
     Returns (search, None) on success or (None, error_response) on invalid input."""
     postcode = request.args.get('postcode', '').strip()
-    bedrooms_raw = request.args.get('bedrooms', '').strip()
     house_type = request.args.get('type') or None
+    search = {'postcode': postcode, 'house_type': house_type}
 
     if not postcode:
         return None, (jsonify({'error': 'Postcode is required'}), 400)
-    if house_type not in (None, 'house', 'flat'):
-        return None, (jsonify({'error': "Type must be 'house' or 'flat'"}), 400)
+    if house_type is not None and house_type not in HOUSE_TYPES:
+        return None, (jsonify({'error': f"Type must be one of: {', '.join(HOUSE_TYPES)}"}), 400)
 
-    # Bedrooms is a number, or e.g. '5+' for 5 or more
-    bedrooms_or_more = bedrooms_raw.endswith('+')
-    bedrooms_digits = bedrooms_raw.rstrip('+')
-    if bedrooms_digits and not bedrooms_digits.isdigit():
-        return None, (jsonify({'error': 'Bedrooms must be a number, e.g. 3 or 5+'}), 400)
+    # Room counts are a number, or e.g. '5+' for 5 or more
+    for field in ('bedrooms', 'bathrooms'):
+        value = request.args.get(field, '').strip()
+        if value and not value.rstrip('+').isdigit():
+            return None, (jsonify({'error': f'{field.capitalize()} must be a number, e.g. 3 or 5+'}), 400)
+        search[field] = value or None
 
-    return {
-        'postcode': postcode,
-        'bedrooms': int(bedrooms_digits) if bedrooms_digits else None,
-        'house_type': house_type,
-        'bedrooms_or_more': bedrooms_or_more
-    }, None
+    return search, None
 
 @app.route('/average-price', methods=['GET'])
 def average_price():
@@ -254,8 +229,12 @@ def market_summary():
         if error:
             return error
 
-        logger.debug(f"Market summary request: {search}")
-        result = RightmovePropertySearch().get_market_summary(**search)
+        property_id = request.args.get('property_id', '').strip()
+        if property_id and not property_id.isdigit():
+            return jsonify({'error': 'Property id must be a Rightmove listing number'}), 400
+
+        logger.debug(f"Market summary request: {search}, property_id={property_id}")
+        result = RightmovePropertySearch().get_market_summary(**search, property_id=property_id or None)
 
         if result is None:
             return jsonify({'error': f"No listings found for postcode {search['postcode']}"}), 404
@@ -305,6 +284,69 @@ def offer_letter():
         return jsonify({'letter': letter.strip()})
     except Exception as e:
         logger.error(f"Error generating offer letter: {str(e)}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+NEGOTIATION_TONES = {
+    'warm': "Friendly and appreciative. Make clear the buyer still wants the home and hopes to find a fair way forward together, "
+            "while being clear about the request.",
+    'professional': "Firm, factual and businesslike. Set out the findings and the request clearly and courteously, without emotion."
+}
+
+@app.route('/negotiation-letter', methods=['POST'])
+def negotiation_letter():
+    try:
+        data = request.json or {}
+        address = (data.get('address') or '').strip()
+        request_type = data.get('request_type')
+        reduction = data.get('reduction_amount')
+        agreed_price = data.get('agreed_price')
+        mode = data.get('mode')
+        issues = [i for i in (data.get('issues') or []) if isinstance(i, dict) and i.get('title')]
+
+        if not address:
+            return jsonify({'error': 'Property address is required'}), 400
+        if not issues:
+            return jsonify({'error': 'Please select at least one survey finding'}), 400
+        if request_type not in ('reduction', 'repairs'):
+            return jsonify({'error': "Request type must be 'reduction' or 'repairs'"}), 400
+        if request_type == 'reduction' and (not isinstance(reduction, (int, float)) or reduction <= 0):
+            return jsonify({'error': 'Please enter the price reduction you want to ask for'}), 400
+        if agreed_price is not None and (not isinstance(agreed_price, (int, float)) or agreed_price <= 0):
+            return jsonify({'error': 'Please enter a valid agreed price'}), 400
+        if mode not in NEGOTIATION_TONES:
+            return jsonify({'error': "Mode must be 'warm' or 'professional'"}), 400
+
+        if request_type == 'reduction':
+            request_text = f"a price reduction of £{reduction:,.0f}"
+            if agreed_price:
+                request_text += f", lowering the price to £{agreed_price - reduction:,.0f}"
+        else:
+            request_text = "for the seller to complete these repairs, by qualified professionals, before exchange of contracts"
+
+        issue_lines = '\n'.join(
+            f"- {i['title']}: {i.get('detail') or ''} (estimated cost: {i.get('estimated_cost') or 'not estimated'})"
+            for i in issues
+        )
+
+        with open('prompt.json', 'r') as file:
+            messages = json.load(file)['negotiation_letter_prompt']
+        values = {
+            'address': address,
+            'agreed_price': f"£{agreed_price:,.0f}" if agreed_price else 'not provided',
+            'buyer_name': (data.get('buyer_name') or '').strip() or 'not provided',
+            'request': request_text,
+            'issues': issue_lines,
+            'total_estimate': (data.get('total_estimate') or '').strip() or 'not provided',
+            'tone_instructions': NEGOTIATION_TONES[mode]
+        }
+        messages = [{**m, 'content': m['content'].format(**values)} for m in messages]
+
+        logger.debug(f"Generating {mode} negotiation letter ({request_type}) for {address}")
+        letter = make_groq_request(groq_client, messages, temperature=0.7)
+
+        return jsonify({'letter': letter.strip()})
+    except Exception as e:
+        logger.error(f"Error generating negotiation letter: {str(e)}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':

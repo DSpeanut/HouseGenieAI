@@ -18,6 +18,8 @@ const handler = async (req: Request): Promise<Response> => {
       },
       body: JSON.stringify({
         question: messages[messages.length - 1].content,
+        // Earlier turns, so follow-up questions like "how much would that cost?" make sense
+        history: messages.slice(0, -1),
       }),
     });
 

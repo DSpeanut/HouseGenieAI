@@ -5,8 +5,35 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
 
-# Rightmove sub-types that count as a flat; everything else is treated as a house
-FLAT_PROPERTY_TYPES = {'apartment', 'flat', 'maisonette', 'studio', 'penthouse', 'duplex'}
+HOUSE_TYPES = ('detached', 'semi-detached', 'terraced', 'flat', 'bungalow')
+
+# Rightmove sub-types that count as a flat
+FLAT_PROPERTY_TYPES = {'apartment', 'flat', 'ground flat', 'maisonette', 'studio', 'penthouse', 'duplex'}
+
+def get_house_type(property_type):
+    """Map a Rightmove sub-type (e.g. 'Semi-Detached Bungalow') to one of HOUSE_TYPES, or None"""
+    property_type = (property_type or '').lower()
+    if 'bungalow' in property_type:
+        return 'bungalow'
+    if property_type in FLAT_PROPERTY_TYPES:
+        return 'flat'
+    if 'terrace' in property_type:
+        return 'terraced'
+    if 'semi-detached' in property_type:
+        return 'semi-detached'
+    if 'detached' in property_type:
+        return 'detached'
+    return None
+
+def matches_count(value, wanted):
+    """Check a room count against a wanted count like '3', or '3+' for 3 or more"""
+    if not wanted:
+        return True
+    if value is None:
+        return False
+    if wanted.endswith('+'):
+        return value >= int(wanted[:-1])
+    return value == int(wanted)
 
 class RightmovePropertySearch:
     def __init__(self):
@@ -97,6 +124,7 @@ class RightmovePropertySearch:
                 # Featured listings can repeat across pages, so de-duplicate by listing id
                 for property_data in page_data:
                     properties[property_data['id']] = {
+                        'id': str(property_data['id']),
                         'price': property_data['price']['amount'],
                         'bedrooms': property_data['bedrooms'],
                         'bathrooms': property_data['bathrooms'],
@@ -112,23 +140,14 @@ class RightmovePropertySearch:
             return None
 
     @staticmethod
-    def filter_matching(properties, bedrooms=None, house_type=None, bedrooms_or_more=False):
-        """Keep listings matching bedrooms and house type ('house' or 'flat').
-        With bedrooms_or_more=True, listings with at least `bedrooms` bedrooms match (e.g. '5+')."""
-        matching = []
-        for property_info in properties:
-            if bedrooms is not None:
-                listing_bedrooms = property_info['bedrooms'] or 0
-                if bedrooms_or_more and listing_bedrooms < bedrooms:
-                    continue
-                if not bedrooms_or_more and listing_bedrooms != bedrooms:
-                    continue
-            if house_type:
-                is_flat = (property_info['property_type'] or '').lower() in FLAT_PROPERTY_TYPES
-                if (house_type == 'flat') != is_flat:
-                    continue
-            matching.append(property_info)
-        return matching
+    def filter_matching(properties, bedrooms=None, bathrooms=None, house_type=None):
+        """Keep listings matching bedrooms and bathrooms (e.g. '3' or '5+') and house type (one of HOUSE_TYPES)"""
+        return [
+            p for p in properties
+            if matches_count(p['bedrooms'], bedrooms)
+            and matches_count(p['bathrooms'], bathrooms)
+            and (not house_type or get_house_type(p['property_type']) == house_type)
+        ]
 
     @staticmethod
     def price_summary(properties):
@@ -140,41 +159,48 @@ class RightmovePropertySearch:
             'max_price': max(prices) if prices else None
         }
 
-    def get_average_price(self, postcode, bedrooms=None, house_type=None, bedrooms_or_more=False,
+    def get_average_price(self, postcode, bedrooms=None, bathrooms=None, house_type=None,
                           search_radius=0.5, added_to_site=14):
         """Get the average asking price for recent listings matching bedrooms and house type"""
         properties = self.get_property_data(postcode, search_radius, added_to_site)
         if properties is None:
             return None
 
-        matching = self.filter_matching(properties, bedrooms, house_type, bedrooms_or_more)
+        matching = self.filter_matching(properties, bedrooms, bathrooms, house_type)
 
         return {
             'postcode': postcode,
             'bedrooms': bedrooms,
+            'bathrooms': bathrooms,
             'house_type': house_type,
             'total_listings': len(properties),
             **self.price_summary(matching),
             'properties': matching
         }
 
-    def get_market_summary(self, postcode, bedrooms=None, house_type=None, bedrooms_or_more=False, search_radius=0.5):
-        """Count everything on the market near a postcode, and price listings matching bedrooms and house type"""
+    def get_market_summary(self, postcode, bedrooms=None, bathrooms=None, house_type=None, search_radius=0.5,
+                           property_id=None):
+        """Count everything on the market near a postcode, and price listings matching bedrooms and house type.
+        If property_id (a Rightmove listing id) is given, return that listing too and leave it out of the comparison."""
         result = self.get_market_listings(postcode, search_radius)
         if result is None:
             return None
         properties, total_on_market = result
 
-        matching = self.filter_matching(properties, bedrooms, house_type, bedrooms_or_more)
+        listing = next((p for p in properties if property_id and p['id'] == str(property_id)), None)
+        comparables = [p for p in properties if p is not listing]
+        matching = self.filter_matching(comparables, bedrooms, bathrooms, house_type)
 
         return {
             'postcode': postcode,
             'bedrooms': bedrooms,
+            'bathrooms': bathrooms,
             'house_type': house_type,
             'search_radius': search_radius,
             'total_on_market': total_on_market,
-            'all_listings': self.price_summary(properties),
-            'matching_listings': self.price_summary(matching)
+            'all_listings': self.price_summary(comparables),
+            'matching_listings': self.price_summary(matching),
+            'listing': listing
         }
 
 # Example usage:
